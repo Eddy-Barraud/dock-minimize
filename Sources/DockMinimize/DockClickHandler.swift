@@ -121,83 +121,39 @@ enum AppWindows {
 }
 
 enum WindowActions {
-    /// Two or more windows: the app's own Minimize All (⌥⌘M), which animates every window
-    /// together. Windows it missed (apps without Minimize All) are then minimized one by one.
+    private static let focusLock = NSLock()
+    private static var lastFocusedByPID: [pid_t: AXUIElement] = [:]
+
+    /// Minimizes background windows back-to-front first, then the focused window last
+    /// so reopening restores focus to the window that was active.
     static func minimize(_ elements: [AXUIElement], of app: NSRunningApplication) {
         let pid = app.processIdentifier
+        guard let frontWindow = focusedWindow(for: pid, in: elements) else { return }
+        let otherWindows = Array(elements.filter { !CFEqual($0, frontWindow) }.reversed())
+        rememberLastFocused(frontWindow, for: pid)
         #if DEBUG
         let appName = app.localizedName ?? "app"
-        #else
-        let appName = ""
         #endif
         DispatchQueue.global(qos: .userInteractive).async {
-            guard elements.count > 1, triggerMinimizeAll(pid: pid, appName: appName) else {
-                minimizeEach(elements, appName: appName)
-                return
+            for window in otherWindows {
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             }
-            Thread.sleep(forTimeInterval: 0.6)
-            let missed = elements.filter { $0.bool(kAXMinimizedAttribute) == false }
-            if !missed.isEmpty {
-                #if DEBUG
-                log.notice("\(appName, privacy: .public): Minimize All missed \(missed.count) windows")
-                #endif
-                minimizeEach(missed, appName: appName)
+            if !otherWindows.isEmpty {
+                Thread.sleep(forTimeInterval: 0.05)
             }
-        }
-    }
-
-    /// Presses the app's Minimize All menu item, or sends ⌥⌘M when only the plain Minimize (⌘M)
-    /// is visible, since Minimize All is its hidden Option variant. False when the app has neither.
-    private static func triggerMinimizeAll(pid: pid_t, appName: String) -> Bool {
-        let items = minimizeMenuItems(pid: pid)
-        if let minimizeAll = items.all {
-            AXUIElementSetMessagingTimeout(minimizeAll, 0.15)
-            let result = AXUIElementPerformAction(minimizeAll, kAXPressAction as CFString)
+            AXUIElementSetAttributeValue(frontWindow, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             #if DEBUG
-            log.notice("\(appName, privacy: .public): pressed Minimize All, AX result \(result.rawValue)")
+            log.notice("\(appName, privacy: .public): minimized \(elements.count) windows by AX (focused window last)")
             #endif
-            return result == .success || result == .cannotComplete
         }
-        guard items.minimize else { return false }
-        let source = CGEventSource(stateID: .hidSystemState)
-        for keyDown in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 46, keyDown: keyDown) else { return false }
-            event.flags = [.maskCommand, .maskAlternate]
-            event.postToPid(pid)
-        }
-        #if DEBUG
-        log.notice("\(appName, privacy: .public): sent Option-Command-M")
-        #endif
-        return true
-    }
-
-    /// Looks through the menu bar (from the end, where the Window menu sits) for ⌥⌘M and ⌘M items.
-    private static func minimizeMenuItems(pid: pid_t) -> (all: AXUIElement?, minimize: Bool) {
-        guard let bar = AXUIElementCreateApplication(pid).attribute(kAXMenuBarAttribute) else { return (nil, false) }
-        let menuBar = bar as! AXUIElement
-        for barItem in (menuBar.elements(kAXChildrenAttribute) ?? []).reversed() {
-            for menu in barItem.elements(kAXChildrenAttribute) ?? [] {
-                var all: AXUIElement?
-                var minimize = false
-                for item in menu.elements(kAXChildrenAttribute) ?? [] where item.string(kAXMenuItemCmdCharAttribute)?.uppercased() == "M" {
-                    // AX modifier bits: 0 = Command only, 2 = Option + Command.
-                    switch item.int(kAXMenuItemCmdModifiersAttribute) {
-                    case 0: minimize = true
-                    case 2: all = item
-                    default: break
-                    }
-                }
-                if minimize || all != nil { return (all, minimize) }
-            }
-        }
-        return (nil, false)
     }
 
     /// Unminimizes every minimized window, reopening the last-minimized (frontmost) window last so it stays focused in front.
     static func unminimize(_ elements: [AXUIElement], of app: NSRunningApplication) {
-        guard let frontWindow = elements.first else { return }
-        let otherWindows = Array(elements.dropFirst().reversed())
         let pid = app.processIdentifier
+        let remembered = takeLastFocused(for: pid).flatMap { target in elements.first { CFEqual($0, target) } }
+        guard let frontWindow = remembered ?? elements.first else { return }
+        let otherWindows = Array(elements.filter { !CFEqual($0, frontWindow) }.reversed())
         #if DEBUG
         let appName = app.localizedName ?? "app"
         #endif
@@ -219,6 +175,29 @@ enum WindowActions {
         }
     }
 
+    private static func focusedWindow(for pid: pid_t, in elements: [AXUIElement]) -> AXUIElement? {
+        let appElement = AXUIElementCreateApplication(pid)
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let target = appElement.attribute(attr),
+               let match = elements.first(where: { CFEqual($0, target) }) {
+                return match
+            }
+        }
+        return elements.first
+    }
+
+    private static func rememberLastFocused(_ window: AXUIElement, for pid: pid_t) {
+        focusLock.lock()
+        defer { focusLock.unlock() }
+        lastFocusedByPID[pid] = window
+    }
+
+    private static func takeLastFocused(for pid: pid_t) -> AXUIElement? {
+        focusLock.lock()
+        defer { focusLock.unlock() }
+        return lastFocusedByPID.removeValue(forKey: pid)
+    }
+
     private static func activateApp(_ app: NSRunningApplication) {
         if #available(macOS 14, *) {
             app.activate(options: .activateAllWindows)
@@ -234,15 +213,5 @@ enum WindowActions {
             kAXFrontmostAttribute as CFString,
             kCFBooleanTrue
         )
-    }
-
-    /// Sends every window its own minimize request back-to-front so the front window is minimized last.
-    private static func minimizeEach(_ windows: [AXUIElement], appName: String) {
-        for window in windows.reversed() {
-            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-        }
-        #if DEBUG
-        log.notice("\(appName, privacy: .public): minimized \(windows.count) windows by AX")
-        #endif
     }
 }
