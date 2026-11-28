@@ -1,7 +1,9 @@
 import AppKit
+#if DEBUG
 import os
 
 private let log = Logger(subsystem: "io.github.sameercrestha.dockminimize", category: "app")
+#endif
 
 /// Runs in the background with no menu bar icon. Opening the app again shows the settings window.
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -21,13 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             waitForAccessibility()
         }
 
-        Updater.shared.onNotificationClick = { [weak self] in self?.settingsWindow.show() }
-        Updater.shared.startDailyChecks()
-
-        // At login and after an update it starts quietly. Any other launch shows the window,
+        // At login it starts quietly. Any other launch shows the window,
         // so whoever opened it sees it.
-        let quietLaunch = launchedAsLoginItem || CommandLine.arguments.contains("--updated")
-        if !quietLaunch || !Preferences.shared.isTrusted {
+        if !launchedAsLoginItem || !Preferences.shared.isTrusted {
             settingsWindow.show()
         }
     }
@@ -88,9 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startMonitor() {
         Preferences.shared.isTrusted = true
         if monitor.start() {
+            #if DEBUG
             log.notice("watching Dock clicks")
+            #endif
         } else {
+            #if DEBUG
             log.error("could not create the event tap, waiting for Accessibility access")
+            #endif
             waitForAccessibility()
         }
     }

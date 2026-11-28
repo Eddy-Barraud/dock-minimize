@@ -1,8 +1,10 @@
 import AppKit
 import ApplicationServices
+#if DEBUG
 import os
 
 private let log = Logger(subsystem: "io.github.sameercrestha.dockminimize", category: "dock-click")
+#endif
 
 enum DockClickHandler {
     /// Runs on mouse down. Returns true when it acted, so the click must not reach the Dock.
@@ -14,27 +16,39 @@ enum DockClickHandler {
               !app.isHidden,
               app.processIdentifier != NSRunningApplication.current.processIdentifier
         else { return false }
+        #if DEBUG
         let name = app.localizedName ?? "app"
+        #endif
         if Preferences.shared.isExcluded(app) {
+            #if DEBUG
             log.notice("\(name, privacy: .public): excluded, Dock handles the click")
+            #endif
             return false
         }
 
         guard let windows = AppWindows.list(pid: app.processIdentifier) else {
+            #if DEBUG
             log.notice("\(name, privacy: .public): could not read windows, Dock handles the click")
+            #endif
             return false
         }
         let open = windows.filter { !$0.isMinimized }
-        let minimized = windows.filter(\.isMinimized)
         let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+        #if DEBUG
+        let minimized = windows.filter(\.isMinimized)
         let state = "front=\(isFrontmost) open=\(open.count) minimized=\(minimized.count)"
+        #endif
 
         if isFrontmost, !open.isEmpty {
+            #if DEBUG
             log.notice("\(name, privacy: .public): \(state, privacy: .public) -> minimize")
+            #endif
             WindowActions.minimize(open, of: app)
             return true
         }
+        #if DEBUG
         log.notice("\(name, privacy: .public): \(state, privacy: .public) -> Dock handles the click")
+        #endif
         return false
     }
 }
@@ -90,7 +104,11 @@ enum WindowActions {
     static func minimize(_ windows: [AppWindow], of app: NSRunningApplication) {
         let elements = windows.map(\.element)
         let pid = app.processIdentifier
+        #if DEBUG
         let appName = app.localizedName ?? "app"
+        #else
+        let appName = ""
+        #endif
         DispatchQueue.global(qos: .userInteractive).async {
             guard elements.count > 1, triggerMinimizeAll(pid: pid, appName: appName) else {
                 minimizeEach(elements, appName: appName)
@@ -99,7 +117,9 @@ enum WindowActions {
             Thread.sleep(forTimeInterval: 0.6)
             let missed = elements.filter { $0.bool(kAXMinimizedAttribute) == false }
             if !missed.isEmpty {
+                #if DEBUG
                 log.notice("\(appName, privacy: .public): Minimize All missed \(missed.count) windows")
+                #endif
                 minimizeEach(missed, appName: appName)
             }
         }
@@ -112,7 +132,9 @@ enum WindowActions {
         if let minimizeAll = items.all {
             AXUIElementSetMessagingTimeout(minimizeAll, 0.15)
             let result = AXUIElementPerformAction(minimizeAll, kAXPressAction as CFString)
+            #if DEBUG
             log.notice("\(appName, privacy: .public): pressed Minimize All, AX result \(result.rawValue)")
+            #endif
             return result == .success || result == .cannotComplete
         }
         guard items.minimize else { return false }
@@ -122,7 +144,9 @@ enum WindowActions {
             event.flags = [.maskCommand, .maskAlternate]
             event.postToPid(pid)
         }
+        #if DEBUG
         log.notice("\(appName, privacy: .public): sent Option-Command-M")
+        #endif
         return true
     }
 
@@ -153,6 +177,8 @@ enum WindowActions {
         DispatchQueue.concurrentPerform(iterations: windows.count) { i in
             AXUIElementSetAttributeValue(windows[i], kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         }
+        #if DEBUG
         log.notice("\(appName, privacy: .public): minimized \(windows.count) windows by AX")
+        #endif
     }
 }

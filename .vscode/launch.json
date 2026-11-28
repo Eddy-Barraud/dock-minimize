@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:dock-minimize}",
+            "name": "Debug DockMinimize",
+            "target": "DockMinimize",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug DockMinimize"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:dock-minimize}",
+            "name": "Release DockMinimize",
+            "target": "DockMinimize",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release DockMinimize"
+        }
+    ]
+}
