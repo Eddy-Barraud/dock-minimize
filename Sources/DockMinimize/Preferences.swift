@@ -10,6 +10,16 @@ final class Preferences: ObservableObject {
         didSet { defaults.set(isEnabled, forKey: "enabled") }
     }
 
+    /// Clicking a Dock icon whose windows are all minimized brings all of them back at once.
+    @Published var restoreAllMinimized: Bool {
+        didSet { defaults.set(restoreAllMinimized, forKey: "restoreAllMinimized") }
+    }
+
+    /// Automatically quit regular apps with no open windows when they are not pinned in the Dock.
+    @Published var autoQuitUnpinnedApps: Bool {
+        didSet { defaults.set(autoQuitUnpinnedApps, forKey: "autoQuitUnpinnedApps") }
+    }
+
     /// Bundle IDs of apps whose Dock icon keeps its normal click.
     @Published var excludedBundleIDs: [String] {
         didSet { defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs") }
@@ -22,6 +32,8 @@ final class Preferences: ObservableObject {
     private init() {
         defaults.register(defaults: ["enabled": true])
         isEnabled = defaults.bool(forKey: "enabled")
+        restoreAllMinimized = defaults.bool(forKey: "restoreAllMinimized")
+        autoQuitUnpinnedApps = defaults.bool(forKey: "autoQuitUnpinnedApps")
         excludedBundleIDs = defaults.stringArray(forKey: "excludedBundleIDs") ?? []
     }
 

@@ -69,6 +69,14 @@ struct SettingsView: View {
 
             Section("General") {
                 Toggle("Minimize on Dock click", isOn: $prefs.isEnabled)
+                Toggle(isOn: $prefs.restoreAllMinimized) {
+                    Text("Bring all windows back in one click")
+                    Text("Restores all windows of an app when all are minimized, focusing the last minimized one.")
+                }
+                Toggle(isOn: $prefs.autoQuitUnpinnedApps) {
+                    Text("Auto-quit apps with no open windows")
+                    Text("Only applies to apps not pinned in the Dock.")
+                }
                 Toggle("Launch at login", isOn: Binding(
                     get: { prefs.launchesAtLogin },
                     set: { prefs.setLaunchAtLogin($0) }
@@ -129,7 +137,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 670)
+        .frame(width: 480, height: 775)
     }
 
     private func addApps() {

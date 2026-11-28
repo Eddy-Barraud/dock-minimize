@@ -10,7 +10,8 @@ enum DockClickHandler {
     /// Runs on mouse down. Returns true when it acted, so the click must not reach the Dock.
     ///
     /// - App in front with open windows: minimize all of them.
-    /// - Anything else (including bringing minimized windows back): the Dock handles the click as usual.
+    /// - App with all windows minimized: bring all of them back at once.
+    /// - Anything else: the Dock handles the click as usual.
     static func handle(at point: CGPoint) -> Bool {
         guard let app = DockHitTest.runningApp(at: point),
               !app.isHidden,
@@ -32,18 +33,23 @@ enum DockClickHandler {
             #endif
             return false
         }
-        let open = windows.filter { !$0.isMinimized }
         let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
         #if DEBUG
-        let minimized = windows.filter(\.isMinimized)
-        let state = "front=\(isFrontmost) open=\(open.count) minimized=\(minimized.count)"
+        let state = "front=\(isFrontmost) open=\(windows.open.count) minimized=\(windows.minimized.count) otherOpen=\(windows.hasOtherOpen)"
         #endif
 
-        if isFrontmost, !open.isEmpty {
+        if Preferences.shared.isEnabled, isFrontmost, !windows.open.isEmpty {
             #if DEBUG
             log.notice("\(name, privacy: .public): \(state, privacy: .public) -> minimize")
             #endif
-            WindowActions.minimize(open, of: app)
+            WindowActions.minimize(windows.open, of: app)
+            return true
+        }
+        if Preferences.shared.restoreAllMinimized, windows.open.isEmpty, !windows.hasOtherOpen, !windows.minimized.isEmpty {
+            #if DEBUG
+            log.notice("\(name, privacy: .public): \(state, privacy: .public) -> unminimize")
+            #endif
+            WindowActions.unminimize(windows.minimized, of: app)
             return true
         }
         #if DEBUG
@@ -76,33 +82,48 @@ enum DockHitTest {
     }
 }
 
-struct AppWindow {
-    let element: AXUIElement
-    let isMinimized: Bool
+struct AppWindowList {
+    let open: [AXUIElement]
+    let minimized: [AXUIElement]
+    let hasOtherOpen: Bool
 }
 
 enum AppWindows {
-    /// Standard windows of the app that can be minimized. Nil when the app does not answer.
-    static func list(pid: pid_t) -> [AppWindow]? {
+    /// Standard windows of the app categorized into minimizable open/minimized windows and other open windows. Nil when the app does not answer.
+    static func list(pid: pid_t) -> AppWindowList? {
         guard let windows = AXUIElementCreateApplication(pid).elements(kAXWindowsAttribute) else { return nil }
-        return windows.compactMap { window in
+        var open: [AXUIElement] = []
+        var minimized: [AXUIElement] = []
+        var hasOtherOpen = false
+
+        for window in windows {
             // Some apps (Safari, settings windows) use AXDialog for normal windows.
             let subrole = window.string(kAXSubroleAttribute)
-            guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole,
-                  window.bool("AXFullScreen") != true,
-                  window.isSettable(kAXMinimizedAttribute),
-                  let isMinimized = window.bool(kAXMinimizedAttribute)
-            else { return nil }
-            return AppWindow(element: window, isMinimized: isMinimized)
+            guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
+
+            if window.bool("AXFullScreen") == true {
+                hasOtherOpen = true
+                continue
+            }
+            guard let isMinimized = window.bool(kAXMinimizedAttribute) else { continue }
+            if !window.isSettable(kAXMinimizedAttribute) {
+                if !isMinimized { hasOtherOpen = true }
+                continue
+            }
+            if isMinimized {
+                minimized.append(window)
+            } else {
+                open.append(window)
+            }
         }
+        return AppWindowList(open: open, minimized: minimized, hasOtherOpen: hasOtherOpen)
     }
 }
 
 enum WindowActions {
     /// Two or more windows: the app's own Minimize All (⌥⌘M), which animates every window
     /// together. Windows it missed (apps without Minimize All) are then minimized one by one.
-    static func minimize(_ windows: [AppWindow], of app: NSRunningApplication) {
-        let elements = windows.map(\.element)
+    static func minimize(_ elements: [AXUIElement], of app: NSRunningApplication) {
         let pid = app.processIdentifier
         #if DEBUG
         let appName = app.localizedName ?? "app"
@@ -172,10 +193,53 @@ enum WindowActions {
         return (nil, false)
     }
 
-    /// Sends every window its own minimize request.
+    /// Unminimizes every minimized window, reopening the last-minimized (frontmost) window last so it stays focused in front.
+    static func unminimize(_ elements: [AXUIElement], of app: NSRunningApplication) {
+        guard let frontWindow = elements.first else { return }
+        let otherWindows = Array(elements.dropFirst().reversed())
+        let pid = app.processIdentifier
+        #if DEBUG
+        let appName = app.localizedName ?? "app"
+        #endif
+        DispatchQueue.global(qos: .userInteractive).async {
+            activate(app, pid: pid)
+            for window in otherWindows {
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
+            if !otherWindows.isEmpty {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            AXUIElementSetAttributeValue(frontWindow, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            AXUIElementSetAttributeValue(frontWindow, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(frontWindow, kAXRaiseAction as CFString)
+            activateApp(app)
+            #if DEBUG
+            log.notice("\(appName, privacy: .public): unminimized \(elements.count) windows by AX")
+            #endif
+        }
+    }
+
+    private static func activateApp(_ app: NSRunningApplication) {
+        if #available(macOS 14, *) {
+            app.activate(options: .activateAllWindows)
+        } else {
+            app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
+    }
+
+    private static func activate(_ app: NSRunningApplication, pid: pid_t) {
+        activateApp(app)
+        AXUIElementSetAttributeValue(
+            AXUIElementCreateApplication(pid),
+            kAXFrontmostAttribute as CFString,
+            kCFBooleanTrue
+        )
+    }
+
+    /// Sends every window its own minimize request back-to-front so the front window is minimized last.
     private static func minimizeEach(_ windows: [AXUIElement], appName: String) {
-        DispatchQueue.concurrentPerform(iterations: windows.count) { i in
-            AXUIElementSetAttributeValue(windows[i], kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        for window in windows.reversed() {
+            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         }
         #if DEBUG
         log.notice("\(appName, privacy: .public): minimized \(windows.count) windows by AX")

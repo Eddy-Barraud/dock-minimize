@@ -36,7 +36,7 @@ final class DockClickMonitor {
             swallowingClick = false
             // Any modifier key gives the normal Dock click (drag to reorder, Option-click, ...).
             let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
-            if Preferences.shared.isEnabled, event.flags.intersection(modifiers).isEmpty, DockClickHandler.handle(at: event.location) {
+            if (Preferences.shared.isEnabled || Preferences.shared.restoreAllMinimized), event.flags.intersection(modifiers).isEmpty, DockClickHandler.handle(at: event.location) {
                 swallowingClick = true
                 return nil
             }

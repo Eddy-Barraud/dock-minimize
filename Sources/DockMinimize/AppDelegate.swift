@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 #if DEBUG
 import os
 
@@ -8,8 +9,10 @@ private let log = Logger(subsystem: "io.github.sameercrestha.dockminimize", cate
 /// Runs in the background with no menu bar icon. Opening the app again shows the settings window.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let monitor = DockClickMonitor()
+    private let autoQuitMonitor = AutoQuitMonitor()
     private let settingsWindow = SettingsWindowController()
     private var permissionTimer: Timer?
+    private var autoQuitCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hung app must not freeze clicks for long, so every AX call gives up quickly.
@@ -17,6 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpMainMenu()
         Preferences.shared.enableLaunchAtLoginOnFirstRun()
+        autoQuitCancellable = Preferences.shared.$autoQuitUnpinnedApps
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateAutoQuitMonitor() }
         if Accessibility.isTrusted(prompt: true) {
             startMonitor()
         } else {
@@ -89,11 +96,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DEBUG
             log.notice("watching Dock clicks")
             #endif
+            updateAutoQuitMonitor()
         } else {
             #if DEBUG
             log.error("could not create the event tap, waiting for Accessibility access")
             #endif
             waitForAccessibility()
+        }
+    }
+
+    private func updateAutoQuitMonitor() {
+        if Preferences.shared.isTrusted && Preferences.shared.autoQuitUnpinnedApps {
+            autoQuitMonitor.start()
+        } else {
+            autoQuitMonitor.stop()
         }
     }
 
