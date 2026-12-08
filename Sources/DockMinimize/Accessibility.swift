@@ -20,6 +20,24 @@ extension AXUIElement {
         return value
     }
 
+    /// Fetches multiple attributes in a single Mach IPC round-trip, omitting any that returned an AXError.
+    func attributes(_ names: [String]) -> [String: CFTypeRef] {
+        var rawValues: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, names as CFArray, [], &rawValues) == .success,
+              let array = rawValues as? [AnyObject]
+        else { return [:] }
+        var result: [String: CFTypeRef] = [:]
+        result.reserveCapacity(names.count)
+        for (name, value) in zip(names, array) {
+            if CFGetTypeID(value) == AXValueGetTypeID(),
+               AXValueGetType(value as! AXValue) == .axError {
+                continue
+            }
+            result[name] = value
+        }
+        return result
+    }
+
     func string(_ name: String) -> String? { attribute(name) as? String }
     func bool(_ name: String) -> Bool? { attribute(name) as? Bool }
     func int(_ name: String) -> Int? { (attribute(name) as? NSNumber)?.intValue }

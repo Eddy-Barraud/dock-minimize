@@ -12,8 +12,8 @@ enum DockClickHandler {
     /// - App in front with open windows: minimize all of them.
     /// - App with all windows minimized: bring all of them back at once.
     /// - Anything else: the Dock handles the click as usual.
-    static func handle(at point: CGPoint) -> Bool {
-        guard let app = DockHitTest.runningApp(at: point),
+    static func handle(at point: CGPoint, dockPID: pid_t? = nil) -> Bool {
+        guard let app = DockHitTest.runningApp(at: point, dockPID: dockPID),
               !app.isHidden,
               app.processIdentifier != NSRunningApplication.current.processIdentifier
         else { return false }
@@ -27,25 +27,34 @@ enum DockClickHandler {
             return false
         }
 
+        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+        let shouldMinimize = Preferences.shared.isEnabled && isFrontmost
+        let shouldRestore = Preferences.shared.restoreAllMinimized
+        guard shouldMinimize || shouldRestore else {
+            #if DEBUG
+            log.notice("\(name, privacy: .public): front=\(isFrontmost), skipping AX window query")
+            #endif
+            return false
+        }
+
         guard let windows = AppWindows.list(pid: app.processIdentifier) else {
             #if DEBUG
             log.notice("\(name, privacy: .public): could not read windows, Dock handles the click")
             #endif
             return false
         }
-        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
         #if DEBUG
         let state = "front=\(isFrontmost) open=\(windows.open.count) minimized=\(windows.minimized.count) otherOpen=\(windows.hasOtherOpen)"
         #endif
 
-        if Preferences.shared.isEnabled, isFrontmost, !windows.open.isEmpty {
+        if shouldMinimize, !windows.open.isEmpty {
             #if DEBUG
             log.notice("\(name, privacy: .public): \(state, privacy: .public) -> minimize")
             #endif
             WindowActions.minimize(windows.open, of: app)
             return true
         }
-        if Preferences.shared.restoreAllMinimized, windows.open.isEmpty, !windows.hasOtherOpen, !windows.minimized.isEmpty {
+        if shouldRestore, windows.open.isEmpty, !windows.hasOtherOpen, !windows.minimized.isEmpty {
             #if DEBUG
             log.notice("\(name, privacy: .public): \(state, privacy: .public) -> unminimize")
             #endif
@@ -61,17 +70,20 @@ enum DockClickHandler {
 
 enum DockHitTest {
     /// The running app whose Dock icon is under the point, or nil.
-    static func runningApp(at point: CGPoint) -> NSRunningApplication? {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
+    static func runningApp(at point: CGPoint, dockPID: pid_t? = nil) -> NSRunningApplication? {
+        guard let pid = dockPID ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier else { return nil }
 
         // Hit-testing the Dock's own element only asks the Dock, never the app under the pointer.
-        let dockElement = AXUIElementCreateApplication(dock.processIdentifier)
+        let dockElement = AXUIElementCreateApplication(pid)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(dockElement, Float(point.x), Float(point.y), &hit) == .success,
-              let item = hit,
-              item.string(kAXRoleAttribute) == "AXDockItem",
-              item.string(kAXSubroleAttribute) == "AXApplicationDockItem",
-              let url = item.url(kAXURLAttribute)
+              let item = hit
+        else { return nil }
+
+        let attrs = item.attributes([kAXRoleAttribute, kAXSubroleAttribute, kAXURLAttribute])
+        guard attrs[kAXRoleAttribute] as? String == "AXDockItem",
+              attrs[kAXSubroleAttribute] as? String == "AXApplicationDockItem",
+              let url = attrs[kAXURLAttribute] as? URL
         else { return nil }
 
         let apps = NSWorkspace.shared.runningApplications
@@ -97,15 +109,16 @@ enum AppWindows {
         var hasOtherOpen = false
 
         for window in windows {
+            let attrs = window.attributes([kAXSubroleAttribute, "AXFullScreen", kAXMinimizedAttribute])
             // Some apps (Safari, settings windows) use AXDialog for normal windows.
-            let subrole = window.string(kAXSubroleAttribute)
+            let subrole = attrs[kAXSubroleAttribute] as? String
             guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
 
-            if window.bool("AXFullScreen") == true {
+            if attrs["AXFullScreen"] as? Bool == true {
                 hasOtherOpen = true
                 continue
             }
-            guard let isMinimized = window.bool(kAXMinimizedAttribute) else { continue }
+            guard let isMinimized = attrs[kAXMinimizedAttribute] as? Bool else { continue }
             if !window.isSettable(kAXMinimizedAttribute) {
                 if !isMinimized { hasOtherOpen = true }
                 continue
@@ -190,6 +203,12 @@ enum WindowActions {
         focusLock.lock()
         defer { focusLock.unlock() }
         lastFocusedByPID[pid] = window
+    }
+
+    static func clearLastFocused(for pid: pid_t) {
+        focusLock.lock()
+        defer { focusLock.unlock() }
+        lastFocusedByPID.removeValue(forKey: pid)
     }
 
     private static func takeLastFocused(for pid: pid_t) -> AXUIElement? {

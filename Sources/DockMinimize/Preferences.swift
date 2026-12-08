@@ -22,8 +22,13 @@ final class Preferences: ObservableObject {
 
     /// Bundle IDs of apps whose Dock icon keeps its normal click.
     @Published var excludedBundleIDs: [String] {
-        didSet { defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs") }
+        didSet {
+            excludedBundleIDSet = Set(excludedBundleIDs)
+            defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs")
+        }
     }
+
+    private(set) var excludedBundleIDSet: Set<String>
 
     @Published var isTrusted = Accessibility.isTrusted(prompt: false)
     @Published var loginItemStatus = SMAppService.mainApp.status
@@ -34,7 +39,9 @@ final class Preferences: ObservableObject {
         isEnabled = defaults.bool(forKey: "enabled")
         restoreAllMinimized = defaults.bool(forKey: "restoreAllMinimized")
         autoQuitUnpinnedApps = defaults.bool(forKey: "autoQuitUnpinnedApps")
-        excludedBundleIDs = defaults.stringArray(forKey: "excludedBundleIDs") ?? []
+        let excluded = defaults.stringArray(forKey: "excludedBundleIDs") ?? []
+        excludedBundleIDs = excluded
+        excludedBundleIDSet = Set(excluded)
     }
 
     var launchesAtLogin: Bool { loginItemStatus == .enabled }
@@ -62,7 +69,7 @@ final class Preferences: ObservableObject {
 
     func isExcluded(_ app: NSRunningApplication) -> Bool {
         guard let bundleID = app.bundleIdentifier else { return false }
-        return excludedBundleIDs.contains(bundleID)
+        return excludedBundleIDSet.contains(bundleID)
     }
 
     func refresh() {

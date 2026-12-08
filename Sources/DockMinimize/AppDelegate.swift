@@ -12,7 +12,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let autoQuitMonitor = AutoQuitMonitor()
     private let settingsWindow = SettingsWindowController()
     private var permissionTimer: Timer?
-    private var autoQuitCancellable: AnyCancellable?
+    private var permissionObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
+    private var cancellables: Set<AnyCancellable> = []
+
+    deinit {
+        stopWaitingForAccessibility()
+        if let terminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(terminateObserver)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hung app must not freeze clicks for long, so every AX call gives up quickly.
@@ -20,12 +29,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpMainMenu()
         Preferences.shared.enableLaunchAtLoginOnFirstRun()
-        autoQuitCancellable = Preferences.shared.$autoQuitUnpinnedApps
+
+        Preferences.shared.$autoQuitUnpinnedApps
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateAutoQuitMonitor() }
+            .store(in: &cancellables)
+
+        Preferences.shared.$isEnabled
+            .combineLatest(Preferences.shared.$restoreAllMinimized)
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.updateClickMonitor() }
+            .store(in: &cancellables)
+
+        terminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            WindowActions.clearLastFocused(for: app.processIdentifier)
+        }
+
         if Accessibility.isTrusted(prompt: true) {
-            startMonitor()
+            startMonitors()
         } else {
             waitForAccessibility()
         }
@@ -90,18 +118,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Permission
 
-    private func startMonitor() {
+    private func startMonitors() {
+        stopWaitingForAccessibility()
         Preferences.shared.isTrusted = true
-        if monitor.start() {
-            #if DEBUG
-            log.notice("watching Dock clicks")
-            #endif
-            updateAutoQuitMonitor()
+        updateClickMonitor()
+        updateAutoQuitMonitor()
+    }
+
+    private func updateClickMonitor() {
+        guard Preferences.shared.isTrusted else {
+            monitor.stop()
+            return
+        }
+        if Preferences.shared.isEnabled || Preferences.shared.restoreAllMinimized {
+            if monitor.start() {
+                #if DEBUG
+                log.notice("watching Dock clicks")
+                #endif
+            } else {
+                #if DEBUG
+                log.error("could not create the event tap, waiting for Accessibility access")
+                #endif
+                Preferences.shared.isTrusted = false
+                autoQuitMonitor.stop()
+                waitForAccessibility()
+            }
         } else {
+            monitor.stop()
             #if DEBUG
-            log.error("could not create the event tap, waiting for Accessibility access")
+            log.notice("Dock click monitor stopped (all click actions disabled)")
             #endif
-            waitForAccessibility()
         }
     }
 
@@ -114,11 +160,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func waitForAccessibility() {
-        permissionTimer?.invalidate()
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+        stopWaitingForAccessibility()
+
+        permissionObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             guard Accessibility.isTrusted(prompt: false) else { return }
-            timer.invalidate()
-            self?.startMonitor()
+            self?.startMonitors()
+        }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard Accessibility.isTrusted(prompt: false) else { return }
+            self?.startMonitors()
+        }
+        timer.tolerance = 0.5
+        permissionTimer = timer
+    }
+
+    private func stopWaitingForAccessibility() {
+        permissionTimer?.invalidate()
+        permissionTimer = nil
+        if let permissionObserver {
+            DistributedNotificationCenter.default().removeObserver(permissionObserver)
+            self.permissionObserver = nil
         }
     }
 }

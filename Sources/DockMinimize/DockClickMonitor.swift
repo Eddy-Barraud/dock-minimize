@@ -18,10 +18,16 @@ final class DockClickMonitor {
     private var swallowingClick = false
 
     deinit {
+        stop()
+    }
+
+    func stop() {
         tearDownTap()
         reattachTimer?.invalidate()
+        reattachTimer = nil
         if let dockLaunchObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(dockLaunchObserver)
+            self.dockLaunchObserver = nil
         }
     }
 
@@ -101,9 +107,11 @@ final class DockClickMonitor {
 
     private func scheduleReattach() {
         guard reattachTimer == nil else { return }
-        reattachTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.attachToDock()
         }
+        timer.tolerance = 0.2
+        reattachTimer = timer
     }
 
     private func tearDownTap() {
@@ -137,7 +145,9 @@ final class DockClickMonitor {
             swallowingClick = false
             // Any modifier key gives the normal Dock click (drag to reorder, Option-click, ...).
             let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
-            if (Preferences.shared.isEnabled || Preferences.shared.restoreAllMinimized), event.flags.intersection(modifiers).isEmpty, DockClickHandler.handle(at: event.location) {
+            if (Preferences.shared.isEnabled || Preferences.shared.restoreAllMinimized),
+               event.flags.intersection(modifiers).isEmpty,
+               DockClickHandler.handle(at: event.location, dockPID: tappedDockPID) {
                 swallowingClick = true
                 return nil
             }

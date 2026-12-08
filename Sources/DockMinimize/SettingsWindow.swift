@@ -31,6 +31,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // Release the SwiftUI hosting hierarchy and window backing store while running in the background.
+        window = nil
     }
 }
 
